@@ -1,4 +1,4 @@
-﻿module "network" {
+module "network" {
   source = "./modules/network"
   name   = "iac-${var.environment}"
 }
