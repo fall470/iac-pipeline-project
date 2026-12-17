@@ -1,0 +1,17 @@
+---
+- name: Installer Docker depuis les depots Ubuntu
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+
+- name: Demarrer et activer Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Autoriser l'utilisateur ubuntu a utiliser Docker
+  ansible.builtin.user:
+    name: ubuntu
+    groups: docker
+    append: true

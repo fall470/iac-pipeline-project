@@ -1,0 +1,5 @@
+---
+app_name: iac-app
+app_port: 8080
+app_src: "{{ playbook_dir }}/../app/"
+app_dest: /opt/iac-app

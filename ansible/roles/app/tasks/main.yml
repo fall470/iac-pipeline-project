@@ -1,0 +1,41 @@
+---
+- name: Creer le dossier de l'application
+  ansible.builtin.file:
+    path: "{{ app_dest }}"
+    state: directory
+    mode: "0755"
+
+- name: Copier le code de l'application
+  ansible.builtin.copy:
+    src: "{{ app_src }}"
+    dest: "{{ app_dest }}/"
+    mode: preserve
+
+- name: Construire l'image Docker
+  ansible.builtin.command:
+    cmd: docker build -t {{ app_name }}:latest {{ app_dest }}
+  changed_when: true
+
+- name: Supprimer l'ancien conteneur s'il existe
+  ansible.builtin.command:
+    cmd: docker rm -f {{ app_name }}
+  changed_when: false
+  failed_when: false
+
+- name: Lancer le conteneur
+  ansible.builtin.command:
+    cmd: >
+      docker run -d --name {{ app_name }}
+      --restart unless-stopped
+      -p {{ app_port }}:8080
+      {{ app_name }}:latest
+  changed_when: true
+
+- name: Attendre que l'application reponde
+  ansible.builtin.uri:
+    url: "http://localhost:{{ app_port }}/health"
+    status_code: 200
+  register: health
+  retries: 10
+  delay: 3
+  until: health.status == 200

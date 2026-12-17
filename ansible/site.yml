@@ -1,0 +1,8 @@
+---
+- name: Configurer le serveur et deployer l'application
+  hosts: web
+  become: true
+  roles:
+    - common
+    - docker
+    - app
