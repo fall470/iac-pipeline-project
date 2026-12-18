@@ -8,6 +8,11 @@ on:
         type: choice
         options: [dev, staging]
         default: dev
+      action:
+        description: "Action"
+        type: choice
+        options: [apply, destroy-only]
+        default: apply
 
 permissions:
   id-token: write
@@ -42,17 +47,11 @@ jobs:
 
   plan:
     needs: validate
+    if: inputs.action == 'apply'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
-      - name: Afficher le sub OIDC (diagnostic)
-        run: |
-          TOKEN=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-          PAYLOAD=$(echo "$TOKEN" | cut -d. -f2)
-          while [ $(( ${#PAYLOAD} % 4 )) -ne 0 ]; do PAYLOAD="${PAYLOAD}="; done
-          echo "$PAYLOAD" | tr '_-' '/+' | base64 -d | jq '{sub, aud, repository, ref}'
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
@@ -67,9 +66,17 @@ jobs:
           terraform init
           terraform plan
 
-  apply:
+  approval:
     needs: plan
     runs-on: ubuntu-latest
+    environment: approval
+    steps:
+      - run: echo "Plan approuve par un humain"
+
+  apply:
+    needs: approval
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
     outputs:
       public_ip: ${{ steps.out.outputs.public_ip }}
     steps:
@@ -129,9 +136,10 @@ jobs:
             http://${{ needs.apply.outputs.public_ip }}:8080/health
 
   destroy:
-    needs: [apply, configure, test]
-    if: always() && needs.apply.result != 'skipped'
+    needs: [validate, apply, configure, test]
+    if: always() && needs.validate.result == 'success' && (inputs.action == 'destroy-only' || needs.apply.result != 'skipped')
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
