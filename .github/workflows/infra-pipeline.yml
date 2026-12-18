@@ -1,0 +1,141 @@
+name: Infra Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environnement"
+        type: choice
+        options: [dev, staging]
+        default: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-north-1
+  TF_IN_AUTOMATION: "true"
+  TF_VAR_environment: ${{ inputs.environment }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform fmt
+        run: terraform fmt -check -recursive
+        working-directory: terraform
+      - name: Terraform validate
+        working-directory: terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
+      - name: Ansible syntax check
+        working-directory: ansible
+        run: |
+          pip install ansible-core
+          echo "[web]" > inventory.ini
+          echo "127.0.0.1" >> inventory.ini
+          ansible-playbook site.yml --syntax-check
+
+  plan:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Cle SSH ephemere
+        run: |
+          ssh-keygen -t ed25519 -f /tmp/key -N ""
+          echo "TF_VAR_public_key=$(cat /tmp/key.pub)" >> $GITHUB_ENV
+      - name: Terraform plan
+        working-directory: terraform
+        run: |
+          terraform init
+          terraform plan
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    outputs:
+      public_ip: ${{ steps.out.outputs.public_ip }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Cle SSH ephemere
+        run: |
+          ssh-keygen -t ed25519 -f /tmp/key -N ""
+          echo "TF_VAR_public_key=$(cat /tmp/key.pub)" >> $GITHUB_ENV
+      - name: Terraform apply
+        working-directory: terraform
+        run: |
+          terraform init
+          terraform apply -auto-approve
+      - name: Sortir l'IP
+        id: out
+        working-directory: terraform
+        run: echo "public_ip=$(terraform output -raw public_ip)" >> $GITHUB_OUTPUT
+      - name: Sauver la cle privee
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-key
+          path: /tmp/key
+          retention-days: 1
+
+  configure:
+    needs: apply
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssh-key
+          path: /tmp/sshkey
+      - name: Ansible
+        working-directory: ansible
+        env:
+          IP: ${{ needs.apply.outputs.public_ip }}
+        run: |
+          chmod 600 /tmp/sshkey/key
+          pip install ansible-core
+          printf "[web]\n%s ansible_user=ubuntu ansible_ssh_private_key_file=/tmp/sshkey/key\n" "$IP" > inventory.ini
+          for i in $(seq 1 20); do ansible -m ping web && break || sleep 10; done
+          ansible-playbook site.yml
+
+  test:
+    needs: [apply, configure]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Smoke test
+        run: |
+          curl --fail --retry 10 --retry-delay 5 --retry-connrefused \
+            http://${{ needs.apply.outputs.public_ip }}:8080/health
+
+  destroy:
+    needs: [apply, configure, test]
+    if: always() && needs.apply.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Terraform destroy
+        working-directory: terraform
+        env:
+          TF_VAR_public_key: "ssh-ed25519 placeholder"
+        run: |
+          terraform init
+          terraform destroy -auto-approve
