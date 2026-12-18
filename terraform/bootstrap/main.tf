@@ -50,10 +50,14 @@ data "aws_iam_policy_document" "github_assume" {
     }
 
     # Seul TON depot peut utiliser ce role
+    # (ancien format du sub + nouveau format avec identifiants numeriques)
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:*"]
+      values = [
+        "repo:${var.github_repo}:*",
+        "repo:fall470@175123718/iac-pipeline-project@1488536237:*"
+      ]
     }
   }
 }
